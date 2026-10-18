@@ -53,6 +53,10 @@ void VR_SetHudChild(int32_t child) {
     vr_set_hud_child(child != 0);
 }
 
+bool VR_GetHudElementHandDistance(int32_t hand, int32_t element, float* distanceMeters) {
+    return vr_get_hud_element_hand_distance(hand, element, distanceMeters);
+}
+
 void VR_SetHudWorldPanel(int32_t enabled, const float center[3], float yaw, float width, float height) {
     vr_set_hud_world_panel(enabled != 0, center, yaw, width, height);
 }
