@@ -33,6 +33,10 @@ bool VR_IsFlatScreen(void) {
     return vr_get_flat_screen();
 }
 
+void VR_SetTheaterScreen(bool enabled) {
+    vr_set_theater_screen(enabled);
+}
+
 bool VR_IsInitialized() {
     return vr_is_initialized();
 }

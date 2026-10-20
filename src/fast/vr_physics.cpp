@@ -299,6 +299,9 @@ constexpr float kCorrectionCapM = 0.15f;   // max positional correction per cont
 // pivoting OVER the edge, and ejecting it through the face is the classic "ghost collision".
 constexpr float kLipGuardM = 0.06f;
 constexpr float kTouchToleranceM = 0.008f; // counts as "touching" for impact sfx/haptics
+constexpr int kContactReleaseSteps = 8;     // ~0.1 s without touching before contact ends
+constexpr float kRestSmoothS = 0.05f;      // rendered-pose smoothing time while resting on something
+constexpr float kRestSnapRad = 0.2f;       // a real move (rad from the smoothed pose) snaps through
 
 struct SlotState {
     bool active;
@@ -327,6 +330,14 @@ struct SlotState {
     bool two_hand;
     // Contact + output state
     bool in_contact;
+    // Steps since the blade last touched anything: contact only ENDS after kContactReleaseSteps of
+    // them, so a blade resting on the edge of the touch band does not flicker begin/end (each
+    // begin is an impact clank + sparks + buzz in the game).
+    int no_touch_steps;
+    // Served (rendered) orientation while resting in contact: low-passed so solver flicker
+    // between neighbouring contacts does not read as a trembling sword. Physics never sees it.
+    Q4 rest_quat;
+    bool rest_valid;
     bool passthrough; // fast-swing state: contacts disengaged until the swing slows down
     // Active contacts from the latest solve (RAW space): the spring projects its drive off these
     // normals next step, and the debug overlay draws them.
@@ -1332,14 +1343,25 @@ void vrphys_step(float dt_s, const float turn_quat_xyzw[4], const float turn_off
             sl.vis_off_vel = kV3Zero;
         }
 
-        // Impact strength = how much of the motion the surface actually refused this step.
+        // Impact strength = how fast the hand drives the blade INTO the surface right now: the
+        // hand-driven (target) velocity of each touching contact point along its normal. It
+        // used to be how far the hand had travelled past the surface, which stays large while
+        // the blade merely rests pressed against a wall, so every contact read as a hard hit.
         if (ntouch > 0) {
-            if (sl.desc.pivot_only) {
-                max_impact = len(q_error_vec(sl.tgt_quat, sl.quat)) * blade_len / dt_s * 0.25f;
-            } else if (len(sub(sl.tgt_pos_m, sl.pos_m)) > 0.0f) {
-                max_impact = len(sub(mul(sub(sl.pos_m, prev_pos), 1.0f / dt_s),
-                                     mul(sub(sl.tgt_pos_m, prev_pos), 1.0f / dt_s)));
+            for (int c = 0; c < sl.contact_count; c++) {
+                const V3 r_cp = sub(sl.contact_pts[c], sl.pos_m);
+                const V3 v_pt = add(sl.tgt_vel_mps, vcross(sl.tgt_ang_vel_rps, r_cp));
+                const float into = -vdot(v_pt, sl.contact_ns[c]);
+                if (into > max_impact) {
+                    max_impact = into;
+                }
             }
+        }
+
+        if (ntouch > 0) {
+            sl.no_touch_steps = 0;
+        } else if (sl.in_contact && ++sl.no_touch_steps < kContactReleaseSteps) {
+            ntouch = -1; // still holding the contact through a brief gap
         }
 
         if (ntouch > 0) {
@@ -1364,7 +1386,7 @@ void vrphys_step(float dt_s, const float turn_quat_xyzw[4], const float turn_off
                     hr.duration_ms = 30.0f + (max_impact > 4.0f ? 4.0f : max_impact) * 20.0f;
                 }
             }
-        } else if (sl.in_contact) {
+        } else if (sl.in_contact && ntouch == 0) {
             sl.in_contact = false;
             if (g_event_count < kEventCap) {
                 VrPhysEvent& ev = g_events[g_event_count++];
@@ -1376,6 +1398,20 @@ void vrphys_step(float dt_s, const float turn_quat_xyzw[4], const float turn_off
                 ev.impact_mps = 0.0f;
                 ev.time_ns = g_last_time_ns;
             }
+        }
+
+        // Rendered pose while resting in contact: follow the solved pose through a short low-pass,
+        // snapping through real moves. Free (no contact) it is the solved pose exactly.
+        if (sl.in_contact && !sl.passthrough) {
+            if (!sl.rest_valid || len(q_error_vec(sl.quat, sl.rest_quat)) > kRestSnapRad) {
+                sl.rest_quat = sl.quat;
+                sl.rest_valid = true;
+            } else {
+                const float a = 1.0f - expf(-dt_s / kRestSmoothS);
+                sl.rest_quat = q_integrate(sl.rest_quat, q_error_vec(sl.quat, sl.rest_quat), a);
+            }
+        } else {
+            sl.rest_valid = false;
         }
 
         // ---- Blade path sample (world units), for the game's swept damage colliders ----
@@ -1481,6 +1517,7 @@ void vrphys_set_object(int slot, const VrPhysObjectDesc* desc_or_null) {
         sl.active = false;
         sl.state_valid = false;
         sl.in_contact = false;
+        sl.rest_valid = false;
         sl.two_hand = false;
         sl.blade_head = 0;
         sl.blade_count = 0;
@@ -1491,6 +1528,8 @@ void vrphys_set_object(int slot, const VrPhysObjectDesc* desc_or_null) {
     if (!sl.active) {
         sl.state_valid = false;
         sl.in_contact = false;
+        sl.rest_valid = false;
+        sl.no_touch_steps = 0;
         sl.two_hand = false;
         sl.blade_head = 0;
         sl.blade_count = 0;
@@ -1609,14 +1648,15 @@ int vrphys_get_object_contacts(int slot, float* out_pos_units_xyz, float* out_no
 // The rendered orientation of a slot: sl.quat plus the cosmetic weight lag, which rides ONLY the
 // served pose (rotation about the grip, raw frame) — physics stays on sl.quat.
 static Q4 served_quat(const SlotState& sl) {
+    const Q4 base = sl.rest_valid ? sl.rest_quat : sl.quat;
     const float om = len(sl.vis_off);
     if (om > 1e-5f) {
         const float half = om * 0.5f;
         const float s = sinf(half) / om;
         const Q4 offq = { sl.vis_off.x * s, sl.vis_off.y * s, sl.vis_off.z * s, cosf(half) };
-        return qnorm(qmul(offq, sl.quat));
+        return qnorm(qmul(offq, base));
     }
-    return sl.quat;
+    return base;
 }
 
 bool vrphys_get_hand_sim_pose_raw(int hand, float out_pos_m[3], float out_quat_xyzw[4]) {

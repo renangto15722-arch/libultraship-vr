@@ -271,6 +271,7 @@ extern float g_vr_rect_world_mtx[4][4];
 // floating panel instead of the stereo eyes; the frozen world stays behind it, still head-tracked.
 void vr_set_flat_screen(bool enabled);
 bool vr_get_flat_screen();
+void vr_set_theater_screen(bool enabled);
 void vr_begin_screen();
 void vr_end_screen();
 void vr_get_2d_target_size(uint32_t* w, uint32_t* h);

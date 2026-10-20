@@ -86,6 +86,9 @@ void VR_GameTickEnd(void);
 // last world frame stays frozen-but-head-tracked behind it. The game sets this every frame.
 void VR_SetFlatScreen(bool enabled);
 bool VR_IsFlatScreen(void);
+// Theater screen: the flat-screen panel is showing a cutscene. It is placed and sized as a
+// cinema screen (gVrTheaterDistance / gVrTheaterSize / gVrTheaterHeight) instead of a menu.
+void VR_SetTheaterScreen(bool enabled);
 
 // First-person camera (game-side integration).
 // The game pushes Link's head position each frame as the world-space anchor;

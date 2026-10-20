@@ -325,6 +325,8 @@ static struct {
     // being submitted behind it with its original pose, so it stays frozen-but-head-tracked.
     bool flat_screen;
     bool flat_screen_prev;
+    bool theater_screen;      // the flat-screen panel is a cutscene theater (bigger, further)
+    bool theater_screen_prev; // re-place the panel when a menu turns into a theater or back
     XrPosef flat_pose; // panel pose in local_space (RAW tracking coords — quads bypass the snap-turn)
     struct EyeSwapchain screen_swapchain;
     uint32_t screen_image_index;
@@ -2573,7 +2575,7 @@ bool vr_begin_frame() {
     // Flat-screen panel placement: on entering a 2D context, drop the panel in front of the
     // player's current gaze. Uses the RAW located pose — quad layers are submitted in local_space
     // and never include the artificial snap-turn.
-    if (xr.flat_screen && !xr.flat_screen_prev) {
+    if (xr.flat_screen && (!xr.flat_screen_prev || xr.theater_screen != xr.theater_screen_prev)) {
         const XrPosef& vp = xr.views[0].pose;
         const glm::vec3 head(0.5f * (xr.views[0].pose.position.x + xr.views[1].pose.position.x),
                              0.5f * (xr.views[0].pose.position.y + xr.views[1].pose.position.y),
@@ -2583,9 +2585,13 @@ bool vr_begin_frame() {
         fwd.y = 0.0f;
         const float len = glm::length(fwd);
         fwd = (len > 1e-4f) ? fwd / len : glm::vec3(0.0f, 0.0f, -1.0f);
-        float dist = CVarGetFloat("gVrScreenDistance", 2.2f);
+        float dist = xr.theater_screen ? CVarGetFloat("gVrTheaterDistance", 3.0f)
+                                       : CVarGetFloat("gVrScreenDistance", 2.2f);
         if (dist < 0.5f) dist = 0.5f;
-        const glm::vec3 pos = head + fwd * dist;
+        glm::vec3 pos = head + fwd * dist;
+        if (xr.theater_screen) {
+            pos.y += CVarGetFloat("gVrTheaterHeight", 0.0f);
+        }
         // Yaw-only orientation, the quad's front (+Z) facing back at the player.
         const float qyaw = atan2f(-fwd.x, -fwd.z);
         const glm::quat q = glm::angleAxis(qyaw, glm::vec3(0.0f, 1.0f, 0.0f));
@@ -2593,6 +2599,7 @@ bool vr_begin_frame() {
         xr.flat_pose.orientation = { q.x, q.y, q.z, q.w };
     }
     xr.flat_screen_prev = xr.flat_screen;
+    xr.theater_screen_prev = xr.theater_screen;
 
     // Artificial turning (right stick X), the two styles every VR title offers: SNAP latches a
     // discrete turn on a threshold crossing (the stick must return to center before the next
@@ -3279,7 +3286,7 @@ void vr_end_frame() {
     screen_layer.subImage.imageArrayIndex = 0;
     screen_layer.pose = xr.flat_pose;
     {
-        float sw = CVarGetFloat("gVrScreenSize", 2.4f);
+        float sw = xr.theater_screen ? CVarGetFloat("gVrTheaterSize", 3.6f) : CVarGetFloat("gVrScreenSize", 2.4f);
         if (sw < 0.5f) sw = 0.5f;
         screen_layer.size = { sw, sw * 0.75f }; // 4:3, matching the swapchain
     }
@@ -3377,7 +3384,9 @@ void vr_end_frame() {
     // swapchains have ever been rendered (at boot we go straight into flat-screen file select).
     const XrCompositionLayerBaseHeader* layers[10];
     uint32_t layer_count = 0;
-    if (xr.eyes_ever_rendered) {
+    // The cutscene theater sits in the dark (user request October 14, 2026): no world layer behind
+    // it, so only the screen shows. Other flat-screen panels (pause, file select) keep the world.
+    if (xr.eyes_ever_rendered && !(xr.flat_screen && xr.theater_screen)) {
         layers[layer_count++] = reinterpret_cast<const XrCompositionLayerBaseHeader*>(&projection_layer);
     }
     // Desktop mirror: remember every quad exactly as the compositor gets it.
@@ -5195,6 +5204,10 @@ bool vr_is_rendering_text() { return xr.rendering_text; }
 // Flat-screen mode (whole frame on a floating panel: file select, pause menu)
 // --------------------------------------------------------------------------
 
+void vr_set_theater_screen(bool enabled) {
+    xr.theater_screen = enabled;
+}
+
 void vr_set_flat_screen(bool enabled) {
     xr.flat_screen = enabled;
 }
@@ -5493,6 +5506,7 @@ void vr_set_hud_child(bool) {}
 bool vr_get_hud_child() { return false; }
 bool vr_is_rendering_screen() { return false; }
 void vr_set_flat_screen(bool) {}
+void vr_set_theater_screen(bool) {}
 bool vr_get_flat_screen() { return false; }
 void vr_begin_screen() {}
 void vr_end_screen() {}
