@@ -145,6 +145,9 @@ bool vr_get_aim_ray(int hand, float out_pos[3], float out_dir[3]);
 bool vr_is_hand_active(int hand);
 uint16_t vr_get_controller_buttons(int hand);
 void vr_get_thumbstick(int hand, float* x, float* y);
+// The runtime's stick reading before the drift deadzone (gVrStickDeadzoneL/R) — for the
+// live readout in the VR Inputs menu.
+void vr_get_thumbstick_raw(int hand, float* x, float* y);
 // Modal hand gestures (Alyx-style item selector): while suppressed, this hand's thumbstick
 // reads centered at the source — movement, turning and stick C-buttons all inherit it.
 void vr_set_stick_suppressed(int hand, bool suppressed);

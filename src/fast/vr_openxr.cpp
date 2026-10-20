@@ -694,6 +694,8 @@ static void vr_reset_snap_turn(); // defined with the snap-turn state below
 // Per-hand thumbstick suppression for modal hand gestures (Alyx-style item selector) —
 // applied at the source in update_input, so every stick consumer inherits it.
 static bool g_stick_suppressed[2] = { false, false };
+// Stick as the runtime reported it, before the drift deadzone (menu readout only).
+static float g_stick_raw[2][2] = { { 0.0f, 0.0f }, { 0.0f, 0.0f } };
 // A game-side menu that owns the right stick while rendering in stereo (the world-space pause
 // menu: the stick is the C-stick there) turns artificial turning off without touching the stick.
 static bool g_turn_suppressed = false;
@@ -1053,6 +1055,27 @@ static void update_input() {
             xr.thumbstick_y[h] = vst.currentState.y;
         } else {
             xr.thumbstick_x[h] = xr.thumbstick_y[h] = 0.0f;
+        }
+        g_stick_raw[h][0] = xr.thumbstick_x[h];
+        g_stick_raw[h][1] = xr.thumbstick_y[h];
+        // Drift deadzone, at the source like the suppression below: a worn stick that never
+        // rests at center reads centered, and every consumer (movement, turning, ocarina notes,
+        // the pause menu's push-and-release assign) sees a real return to center. Radial, and
+        // rescaled past the edge so a full tilt still reads 1.0.
+        {
+            const float dead = std::clamp(CVarGetFloat(h == 0 ? "gVrStickDeadzoneL" : "gVrStickDeadzoneR", 0.0f),
+                                          0.0f, 0.9f);
+            const float mag = sqrtf(xr.thumbstick_x[h] * xr.thumbstick_x[h] +
+                                    xr.thumbstick_y[h] * xr.thumbstick_y[h]);
+            if (dead > 0.0f) {
+                if (mag <= dead) {
+                    xr.thumbstick_x[h] = xr.thumbstick_y[h] = 0.0f;
+                } else {
+                    const float scale = std::min((mag - dead) / (1.0f - dead), 1.0f) / mag;
+                    xr.thumbstick_x[h] *= scale;
+                    xr.thumbstick_y[h] *= scale;
+                }
+            }
         }
         // Modal hand gestures (the Alyx-style item selector) suppress a hand's stick at the
         // SOURCE, so every consumer — movement, artificial turning, stick C-buttons — inherits
@@ -4323,6 +4346,15 @@ void vr_get_thumbstick(int hand, float* x, float* y) {
     *y = xr.thumbstick_y[hand];
 }
 
+void vr_get_thumbstick_raw(int hand, float* x, float* y) {
+    if (hand < 0 || hand > 1 || !xr.input_initialized) {
+        *x = *y = 0.0f;
+        return;
+    }
+    *x = g_stick_raw[hand][0];
+    *y = g_stick_raw[hand][1];
+}
+
 void vr_set_stick_suppressed(int hand, bool suppressed) {
     if (hand >= 0 && hand <= 1) {
         g_stick_suppressed[hand] = suppressed;
@@ -5633,6 +5665,7 @@ bool vr_get_hand_pose(int, float out_pos[3], float out_quat[4]) {
 bool vr_is_hand_active(int) { return false; }
 uint16_t vr_get_controller_buttons(int) { return 0; }
 void vr_get_thumbstick(int, float* x, float* y) { *x = *y = 0.0f; }
+void vr_get_thumbstick_raw(int, float* x, float* y) { *x = *y = 0.0f; }
 void vr_set_turn_suppressed(bool) {}
 void vr_set_stick_suppressed(int, bool) {}
 void vr_set_climb_view_lock(int, const float*, const float*, bool) {}
